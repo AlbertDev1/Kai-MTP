@@ -1,0 +1,11 @@
+build/
+release/
+tests/build/
+__pycache__/
+*.elf
+*.nro
+*.nacp
+*.map
+*.exe
+*.pyc
+*.zip

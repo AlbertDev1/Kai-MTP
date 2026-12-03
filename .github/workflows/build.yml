@@ -1,0 +1,48 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Protocol & HTTP tests (ASan + UBSan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make -C tests
+
+  nro:
+    name: Switch 2 .nro (ounce-devkit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the ounce-devkit image
+        run: |
+          git clone --depth 1 https://github.com/ouncebrew/ounce-devkit.git /tmp/ounce-devkit
+          docker build -t ounce-devkit /tmp/ounce-devkit
+      - name: Build kai-mtp.nro
+        run: docker run --rm -v "$PWD:/build/kai-mtp" -w /build/kai-mtp ounce-devkit make -j"$(nproc)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kai-mtp-nro
+          path: kai-mtp.nro
+
+  pc-app:
+    name: Windows Desktop App (Kai-MTP_PC.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile Kai-MTP_PC.exe (x64)
+        shell: pwsh
+        run: |
+          & "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" `
+            /nologo /optimize /platform:x64 /target:winexe `
+            /win32icon:tools\kaimtp.ico `
+            /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll `
+            /out:Kai-MTP_PC.exe tools\KaiMTP_PC.cs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kai-mtp-pc-windows
+          path: Kai-MTP_PC.exe
