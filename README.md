@@ -18,6 +18,12 @@ Transfer huge files (including **> 4 GiB** files on exFAT) between your PC and y
 
 ---
 
+## How It Looks
+
+![Kai-MTP PC Desktop App](assets/kai-mtp-pc-preview.png)
+
+---
+
 ## Highlights (v3.0 Turbo)
 
 - **True Hybrid Multi-Link (`USB + Net`)**: Combines **USB 3.0 SuperSpeed** (32–64 MiB streaming chunks) and **4 parallel TCP streams** over Wi-Fi 6 / Gigabit Ethernet on the **same single file** via a lock-free dynamic byte-range allocator.
