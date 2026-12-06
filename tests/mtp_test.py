@@ -364,6 +364,27 @@ def run(root, mps_label):
     rc, _, _ = h.op(0x95C5, (hd,)); check(rc == OK, "EndEdit")
     check(open(os.path.join(root, "small.txt"), "rb").read() == b"heXYZ ", "edit result")
 
+    # gvfs / libmtp streamed upload (non-local source, e.g. copying from an SMB
+    # mount): create an empty object, BeginEdit, then SendPartialObject chunks
+    # with the header in its own transfer, then EndEdit.
+    for chunk in (4096, 65536, 65536 + 100, 1 << 20):
+        name = f"stream_{chunk}.bin"
+        want = rnd.randbytes(3 * chunk + 777)
+        rc, rp, _ = h.op(0x100C, (STORAGE, 0xFFFFFFFF), data_out=object_info(name, 0))
+        check(rc == OK and len(rp) == 3, f"stream create info {name} rc={rc:#x}")
+        sh = rp[2] if len(rp) == 3 else 0
+        rc, _, _ = h.op(0x100D, (), data_out=b"", mode="split"); check(rc == OK, f"stream empty SendObject {name} rc={rc:#x}")
+        rc, _, _ = h.op(0x95C4, (sh,)); check(rc == OK, f"stream BeginEdit {name} rc={rc:#x}")
+        off = 0
+        while off < len(want):
+            part = want[off:off + chunk]
+            rc, rp, _ = h.op(0x95C2, (sh, off & 0xFFFFFFFF, off >> 32, len(part)), data_out=part, mode="split")
+            check(rc == OK and rp == [len(part)], f"stream SendPartialObject {name} off={off} rc={rc:#x} rp={rp}")
+            off += len(part)
+        rc, _, _ = h.op(0x95C5, (sh,)); check(rc == OK, f"stream EndEdit {name} rc={rc:#x}")
+        got = open(os.path.join(root, name), "rb").read()
+        check(got == want, f"stream content {name} ({len(got)} vs {len(want)})")
+
     print(f"[{mps_label}] turbo USB-only / hybrid opcodes")
     rc, _, d = h.op(0x9F07, expect_data=True)
     check(rc == OK and b'"version":"3.0.0"' in d, "OP_TurboInfo")

@@ -1972,8 +1972,28 @@ static bool has_data_out(uint16_t code)
            code == OP_TurboWriteChunk || code == OP_TurboSetPath;
 }
 
+/* True while a read for the next command container is already posted on the
+ * bulk OUT endpoint (see send_response). */
+static bool g_cmd_posted;
+
+static uint32_t cmd_read_size(void)
+{
+    uint32_t n = tp_max_packet();
+    return (n == 0 || n > CMD_BUF_SZ) ? CMD_BUF_SZ : n;
+}
+
 static int send_response(const req_t *rq, const resp_t *rs)
 {
+    /* Arm the OUT endpoint before the response goes out. A host that ended its
+     * data phase on a packet boundary (libmtp, when the last write is a
+     * multiple of the packet size) sends a zero-length packet and does not
+     * read our response until that packet is accepted. Without a read posted
+     * both sides wait for each other until they time out. The main loop
+     * completes this read: a ZLP is skipped, anything else is the next
+     * command. */
+    if (!g_cmd_posted && tp_read_begin(g_cmd, cmd_read_size()) == TP_OK)
+        g_cmd_posted = true;
+
     uint32_t len = 12 + 4u * (uint32_t)rs->np;
     wr32(g_resp, len);
     wr16(g_resp + 4, CT_RESPONSE);
@@ -2037,6 +2057,7 @@ void mtp_run(void)
         int r = tp_wait_configured(250);
         if (r == TP_STOPPED) break;
         if (r != TP_OK) {
+            if (g_cmd_posted) { tp_abort(); g_cmd_posted = false; }
             if (connected) { connected = false; on_disconnect(); }
             continue;
         }
@@ -2047,10 +2068,10 @@ void mtp_run(void)
             status_log("PC connected (%s)", tp_max_packet() >= 1024 ? "USB 3 SuperSpeed" : "USB 2 High-Speed");
         }
 
-        uint32_t n;
-        uint32_t cmd_max = tp_max_packet();
-        if (cmd_max == 0 || cmd_max > CMD_BUF_SZ) cmd_max = CMD_BUF_SZ;
-        r = tp_read(g_cmd, cmd_max, &n, TP_NO_TIMEOUT);
+        uint32_t n = 0;
+        r = g_cmd_posted ? TP_OK : tp_read_begin(g_cmd, cmd_read_size());
+        if (r == TP_OK) r = tp_read_end(&n, TP_NO_TIMEOUT);
+        g_cmd_posted = false;       /* completed or cancelled either way */
         if (r == TP_STOPPED) break;
         if (r == TP_DISCONNECTED) { connected = false; on_disconnect(); continue; }
         if (r != TP_OK) { tp_abort(); continue; }
@@ -2089,6 +2110,7 @@ void mtp_run(void)
             /* Stalled or garbled phase: the host has most likely cancelled.
              * Flush our side and wait for its next command. */
             tp_abort();
+            g_cmd_posted = false;
             status_log("Transfer aborted by host (resync)");
             if (g_session_open) status_set_state(ST_SESSION);
         }
