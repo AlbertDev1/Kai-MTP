@@ -484,7 +484,7 @@ typedef struct {
  * Even when the sink fails (disk full) the whole phase is drained, because
  * the host will not listen for our response until it has sent everything.
  */
-static int rx_stream(uint64_t hint, sink_fn sink, void *ctx, rx_result_t *res, bool track)
+static int rx_stream(uint64_t hint, bool over_4g, sink_fn sink, void *ctx, rx_result_t *res, bool track)
 {
     const uint32_t mps = tp_max_packet();
     uint8_t  hdr[12];
@@ -520,12 +520,16 @@ static int rx_stream(uint64_t hint, sink_fn sink, void *ctx, rx_result_t *res, b
             if (hdr_have == 12) {
                 uint32_t len = rd32(hdr);
                 if (rd16(hdr + 4) != CT_DATA) return TP_ERROR;   /* host skipped the data phase */
-                if (len != 0xFFFFFFFFu) {
+                if (over_4g) {
+                    /* The object was announced as >= 4 GiB, so a 32-bit
+                     * container length cannot be right. libmtp (Linux) sends
+                     * 12 + size wrapped to 32 bits instead of 0xFFFFFFFF.
+                     * Use the exact 64-bit size when SendObjectPropList gave
+                     * one; otherwise read until the short packet. */
+                    if (hint != LEN_UNKNOWN) expected = hint;
+                } else if (len != 0xFFFFFFFFu) {
                     if (len < 12) return TP_ERROR;
                     expected = len - 12;
-                } else if (hint != LEN_UNKNOWN && hint >= 0xFFFFFFFFull - 12) {
-                    /* >4 GiB transfer announced with exact 64-bit size via SendObjectPropList. */
-                    expected = hint;
                 }
                 header_only = (pos == n);
             }
@@ -569,7 +573,7 @@ static int rx_stream(uint64_t hint, sink_fn sink, void *ctx, rx_result_t *res, b
 static int drain_data(void)
 {
     rx_result_t res;
-    return rx_stream(LEN_UNKNOWN, NULL, NULL, &res, false);
+    return rx_stream(LEN_UNKNOWN, false, NULL, NULL, &res, false);
 }
 
 static int dbuf_sink(void *ctx, const uint8_t *data, uint32_t n)
@@ -585,7 +589,7 @@ static int recv_dataset(bool *ok)
 {
     rx_result_t res;
     dbuf_reset(&g_db);
-    int r = rx_stream(LEN_UNKNOWN, dbuf_sink, &g_db, &res, false);
+    int r = rx_stream(LEN_UNKNOWN, false, dbuf_sink, &g_db, &res, false);
     *ok = (r == TP_OK) && res.complete && !res.sink_failed;
     return r;
 }
@@ -1207,7 +1211,9 @@ static int op_send_object(const req_t *rq, resp_t *rs)
 
     status_xfer_begin(DIR_TO_SWITCH, name, hint);
     rx_result_t res;
-    int r = rx_stream(hint, (slot >= 0) ? mtp_sf_sink : NULL, &f, &res, true);
+    /* LEN_UNKNOWN here means SendObjectInfo carried 0xFFFFFFFF, i.e. >= 4 GiB. */
+    const bool over_4g = (hint == LEN_UNKNOWN) || (hint >= 0xFFFFFFFFull - 12);
+    int r = rx_stream(hint, over_4g, (slot >= 0) ? mtp_sf_sink : NULL, &f, &res, true);
 
     if (slot >= 0 && r == TP_OK && !f.err && !res.sink_failed && res.complete) {
         if (mtp_sf_flush(&f) < 0) res.sink_failed = true;
@@ -1493,7 +1499,7 @@ static int op_send_partial_object(const req_t *rq, resp_t *rs)
     filesink_t f = { open(path, O_WRONLY), 0, 0 };
     if (f.fd >= 0 && lseek(f.fd, (off_t)off, SEEK_SET) < 0) { close(f.fd); f.fd = -1; }
     rx_result_t res;
-    int r = rx_stream(rq->p[3], f.fd >= 0 ? file_sink : NULL, &f, &res, false);
+    int r = rx_stream(rq->p[3], false, f.fd >= 0 ? file_sink : NULL, &f, &res, false);
     if (f.fd >= 0 && r == TP_OK && !f.err && !res.sink_failed) {
         if (file_sink_flush(&f) < 0) res.sink_failed = true;
     }
@@ -1694,7 +1700,7 @@ static int op_turbo_write_chunk(const req_t *rq, resp_t *rs)
     turbo_io_t t = { slot, off, 0, 0 };
     status_net_begin(DIR_TO_SWITCH, name, fsize);
     rx_result_t res;
-    int r = rx_stream(hint, turbo_sf_sink, &t, &res, false);
+    int r = rx_stream(hint, false, turbo_sf_sink, &t, &res, false);
     if (r == TP_OK && !t.err && !res.sink_failed && res.complete) {
         if (turbo_sf_flush(&t) < 0) res.sink_failed = true;
     }

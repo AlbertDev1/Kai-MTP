@@ -93,8 +93,10 @@ class Host:
             if n == 0 or n % MPS != 0:
                 return bytes(acc)
 
-    def send_data(self, code, payload, mode, unknown_len=False):
+    def send_data(self, code, payload, mode, unknown_len=False, hdr_len=None):
         length = 0xFFFFFFFF if unknown_len else 12 + len(payload)
+        if hdr_len is not None:                     # deliberately wrong header length
+            length = hdr_len
         hdr = struct.pack("<IHHI", length, DATA, code, self.tid)
         total = 12 + len(payload)
         if mode == "split":                         # header as its own transfer
@@ -107,12 +109,12 @@ class Host:
             if total % MPS == 0 and mode != "nozlp":
                 self.out_transfer(b"")              # spec-mandated ZLP
 
-    def op(self, code, params=(), data_out=None, mode="glued", unknown_len=False, expect_data=None):
+    def op(self, code, params=(), data_out=None, mode="glued", unknown_len=False, expect_data=None, hdr_len=None):
         self.tid += 1
         cmd = struct.pack("<IHHI", 12 + 4 * len(params), CMD, code, self.tid) + b"".join(struct.pack("<I", p) for p in params)
         self.out_transfer(cmd)
         if data_out is not None:
-            self.send_data(code, data_out, mode, unknown_len)
+            self.send_data(code, data_out, mode, unknown_len, hdr_len)
         t = self.in_transfer()
         data = None
         ln, ty, cd, tid = struct.unpack_from("<IHHI", t)
@@ -270,6 +272,18 @@ def run(root, mps_label):
     rc, rp, _ = h.op(0x100C, (STORAGE, 0xFFFFFFFF), data_out=object_info("unknown_len.bin", 0xFFFFFFFF))
     rc, _, _ = h.op(0x100D, (), data_out=payload, unknown_len=True)
     check(rc == OK and open(os.path.join(root, "unknown_len.bin"), "rb").read() == payload, "unknown-length SendObject")
+
+    # Regression: libmtp (Linux) announces >= 4 GiB objects with 0xFFFFFFFF in
+    # SendObjectInfo but then writes 12 + size wrapped to 32 bits in the data
+    # container header. The wrapped length must not end the data phase early.
+    for mode in ["glued", "split"]:
+        name = f"wrapped_len_{mode}.bin"
+        payload = rnd.randbytes(3 * (1 << 20) + 381)
+        rc, rp, _ = h.op(0x100C, (STORAGE, 0xFFFFFFFF), data_out=object_info(name, 0xFFFFFFFF))
+        check(rc == OK and len(rp) == 3, f"SendObjectInfo {name}")
+        rc, _, _ = h.op(0x100D, (), data_out=payload, mode=mode, hdr_len=12 + (1 << 20) + 77)
+        ondisk = open(os.path.join(root, name), "rb").read()
+        check(rc == OK and ondisk == payload, f"wrapped container length {name} rc={rc:#x} ({len(ondisk)} vs {len(payload)})")
 
     # SendObjectPropList (0x9808): MTP 1.1 §E.2.7 passes (storage, parent, format, size_hi, size_lo)
     proplist_payload = rnd.randbytes(2 * (1 << 20) + 65536 + 19)
